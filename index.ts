@@ -81,10 +81,14 @@ async function setupPostgresListener(): Promise<Client> {
   await client.connect();
   console.log('[PostgreSQL] Conectado com sucesso');
 
-  // Registra LISTEN em todas as tabelas monitoradas
+  // Registra LISTEN em todas as tabelas monitoradas.
+  // IMPORTANTE: o canal contém ":" (crm_realtime:clients) — identificador
+  // Postgres precisa de aspas duplas; sem elas o LISTEN falha com
+  // "syntax error at or near \":\"" (42601). O lado NOTIFY usa pg_notify
+  // com string literal, então casa com o canal quotado.
   for (const table of MONITORED_TABLES) {
     const channel = `crm_realtime:${table}`;
-    await client.query(`LISTEN ${channel}`);
+    await client.query(`LISTEN "${channel}"`);
     console.log(`[PostgreSQL] LISTEN ${channel}`);
   }
 
