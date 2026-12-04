@@ -69,6 +69,68 @@ console.log('═'.repeat(60));
 // ─── PostgreSQL LISTEN Connection ────────────────────────────────
 
 let pgClient: Client | null = null;
+let pingInterval: NodeJS.Timeout | null = null;
+let reconnecting = false;
+let reconnectAttempts = 0;
+let shuttingDown = false;
+
+const RECONNECT_BASE_DELAY_MS = 5000;
+const RECONNECT_MAX_DELAY_MS = 30000;
+
+/** Para o ping da conexão anterior (evita acumular timers a cada reconexão). */
+function stopPing(): void {
+  if (pingInterval) {
+    clearInterval(pingInterval);
+    pingInterval = null;
+  }
+}
+
+/**
+ * Reconexão centralizada com backoff exponencial (5s → 10s → 20s → máx 30s).
+ *
+ * IMPORTANTE: o driver pg NUNCA emite err.code === 'CONNECTION' — os códigos
+ * reais são 'ECONNRESET', 'ETIMEDOUT', '57P01', '57P03', etc. Numa conexão
+ * dedicada de LISTEN, qualquer evento 'error' ou 'end' significa sessão
+ * morta; então tratamos todos como fatais e reconectamos com backoff.
+ * O flag `reconnecting` evita agendar várias reconexões para o mesmo evento.
+ */
+async function scheduleReconnect(reason: string): Promise<void> {
+  if (shuttingDown || reconnecting) return;
+  reconnecting = true;
+
+  const delay = Math.min(
+    RECONNECT_MAX_DELAY_MS,
+    RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempts
+  );
+  reconnectAttempts += 1;
+  console.error(
+    `[PostgreSQL] Conexão perdida (${reason}). Tentando reconectar em ${Math.round(delay / 1000)}s (tentativa ${reconnectAttempts})...`
+  );
+
+  // Libera a conexão morta e o timer antigo antes de tentar novamente
+  stopPing();
+  if (pgClient) {
+    try { await pgClient.end(); } catch { /* conexão já estava morta */ }
+    pgClient = null;
+  }
+
+  setTimeout(async () => {
+    if (shuttingDown) {
+      reconnecting = false;
+      return;
+    }
+    try {
+      pgClient = await setupPostgresListener();
+      reconnecting = false;
+      reconnectAttempts = 0;
+      console.log('[PostgreSQL] Reconectado com sucesso');
+    } catch (err) {
+      reconnecting = false;
+      console.error('[PostgreSQL] Falha na reconexão:', err instanceof Error ? err.message : err);
+      void scheduleReconnect('nova tentativa');
+    }
+  }, delay);
+}
 
 async function setupPostgresListener(): Promise<Client> {
   const client = new Client({
@@ -116,31 +178,25 @@ async function setupPostgresListener(): Promise<Client> {
     }
   });
 
-  // Reconexão automática se a conexão cair
-  client.on('error', (err: NodeJS.ErrnoException) => {
-    console.error('[PostgreSQL] Erro na conexão:', err.message);
-    if (err.code === 'CONNECTION') {
-      console.log('[PostgreSQL] Tentando reconectar em 5s...');
-      setTimeout(async () => {
-        try {
-          if (pgClient) {
-            try { await pgClient.end(); } catch { /* ignore */ }
-          }
-          pgClient = await setupPostgresListener();
-          console.log('[PostgreSQL] Reconectado com sucesso');
-        } catch {
-          console.error('[PostgreSQL] Falha na reconexão');
-        }
-      }, 5000);
-    }
+  // Reconexão automática: qualquer 'error' numa conexão dedicada de LISTEN
+  // é fatal para a sessão (o driver pg não usa err.code === 'CONNECTION').
+  client.on('error', (err: Error) => {
+    void scheduleReconnect(err.message);
   });
 
-  // Ping periódico para manter a conexão viva
-  setInterval(async () => {
+  // Reconexão se a conexão encerrar sem erro explícito (ex.: restart do banco)
+  client.on('end', () => {
+    void scheduleReconnect('conexão encerrada pelo servidor');
+  });
+
+  // Ping periódico para manter a conexão viva — timer ÚNICO por conexão;
+  // o intervalo anterior é sempre limpo para não acumular timers.
+  stopPing();
+  pingInterval = setInterval(async () => {
     try {
       await client.query('SELECT 1');
     } catch {
-      // A reconexão é tratada pelo handler de erro acima
+      // Conexão morta: o handler de 'error' dispara a reconexão com backoff
     }
   }, 30000); // A cada 30 segundos
 
@@ -274,6 +330,8 @@ main().catch((err) => {
 // Graceful shutdown
 process.on('SIGINT', async () => {
   console.log('\n[SHUTDOWN] Encerrando servidor...');
+  shuttingDown = true;
+  stopPing();
   io.close();
   if (pgClient) {
     await pgClient.end().catch(() => {});
@@ -283,6 +341,8 @@ process.on('SIGINT', async () => {
 
 process.on('SIGTERM', async () => {
   console.log('\n[SHUTDOWN] Encerrando servidor (SIGTERM)...');
+  shuttingDown = true;
+  stopPing();
   io.close();
   if (pgClient) {
     await pgClient.end().catch(() => {});
