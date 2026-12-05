@@ -200,13 +200,16 @@ interface CronResponse {
 function summarize(body: CronResponse | null): string {
   if (!body) return 'resposta sem JSON';
   const f = body.followUps;
-  const failures = f?.deliveryFailures?.length ?? 0;
+  const failures = f?.deliveryFailures ?? [];
+  const detail = failures.map((d) => `${d.userId}: ${d.errorCode}`).join(', ');
   return (
     `agendas: ${body.schedules?.notified ?? 0} notificação(ões) · ` +
     `lembretes: ${body.reminders?.notified ?? 0} · ` +
     `follow-up Telegram: ${f?.clientsNotified ?? 0} cliente(s)/${f?.usersNotified ?? 0} usuário(s) ` +
     `(vencidos: ${f?.clientsOverdue ?? 0}, sem Telegram: ${f?.usersWithoutTelegram ?? 0}, ` +
-    `falhas de entrega: ${failures})`
+    `falhas de entrega: ${failures.length}` +
+    (detail ? ` [${detail}]` : '') +
+    ')'
   );
 }
 
