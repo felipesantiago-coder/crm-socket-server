@@ -8,6 +8,8 @@
  * 2. Aceita conexões WebSocket via Socket.io
  * 3. Autentica cada conexão via session token do NextAuth
  * 4. Re-transmite eventos do PostgreSQL para os clientes conectados
+ * 5. Agenda o cron diário de notificações do CRM (follow-up Telegram,
+ *    agendas e lembretes) — notifications-cron.ts
  *
  * Arquitetura:
  *
@@ -25,6 +27,9 @@
  *   PORT               — Porta do servidor (padrão: 3001)
  *   SOCKET_SECRET      — Segredo para autenticação alternativa (opcional)
  *   CORS_ORIGIN        — Origem permitida para CORS (padrão: *)
+ *   CRON_SECRET        — Ativa o agendador diário do cron de notificações
+ *                        do CRM (deve ser o MESMO valor da Vercel do crm-pro;
+ *                        sem ele o agendador fica inativo — opcional)
  *
  * ═══════════════════════════════════════════════════════════════════
  */
@@ -33,6 +38,7 @@ import { Server } from 'socket.io';
 import { Client } from 'pg';
 import dotenv from 'dotenv';
 import { validateSession, type SessionUser } from './auth';
+import { startNotificationsCronScheduler, stopNotificationsCronScheduler } from './notifications-cron';
 
 // Carrega .env se existir (para desenvolvimento local)
 dotenv.config();
@@ -58,12 +64,15 @@ const MONITORED_TABLES = [
 ];
 
 console.log('═'.repeat(60));
-console.log('  CRM-PRO Socket.io Server v1.0');
+console.log('  CRM-PRO Socket.io Server v1.1');
 console.log('═'.repeat(60));
 console.log(`  Porta: ${PORT}`);
 console.log(`  CORS: ${CORS_ORIGIN}`);
 console.log(`  Database: ${process.env.DATABASE_URL ? '✓ Configurado' : '✗ NÃO CONFIGURADO'}`);
 console.log(`  CRM API: ${process.env.CRM_API_URL || 'http://localhost:3000'}`);
+console.log(
+  `  Cron notificações: ${process.env.CRON_SECRET ? '✓ agendador ativo' : '— sem CRON_SECRET (agendador inativo)'}`
+);
 console.log('═'.repeat(60));
 
 // ─── PostgreSQL LISTEN Connection ────────────────────────────────
@@ -320,6 +329,10 @@ async function main() {
   // Socket.io já está escutando (criado acima)
   console.log(`\n[READY] Socket.io escutando na porta ${PORT}`);
   console.log('[READY] Aguardando conexões...\n');
+
+  // Agendador do cron de notificações do CRM (follow-up Telegram etc.)
+  // Inativo sem CRON_SECRET — o realtime não é afetado.
+  startNotificationsCronScheduler();
 }
 
 main().catch((err) => {
@@ -332,6 +345,7 @@ process.on('SIGINT', async () => {
   console.log('\n[SHUTDOWN] Encerrando servidor...');
   shuttingDown = true;
   stopPing();
+  stopNotificationsCronScheduler();
   io.close();
   if (pgClient) {
     await pgClient.end().catch(() => {});
@@ -343,6 +357,7 @@ process.on('SIGTERM', async () => {
   console.log('\n[SHUTDOWN] Encerrando servidor (SIGTERM)...');
   shuttingDown = true;
   stopPing();
+  stopNotificationsCronScheduler();
   io.close();
   if (pgClient) {
     await pgClient.end().catch(() => {});
