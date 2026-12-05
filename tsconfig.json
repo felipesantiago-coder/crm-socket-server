@@ -11,6 +11,6 @@
     "resolveJsonModule": true,
     "declaration": true
   },
-  "include": ["index.ts", "auth.ts"],
+  "include": ["index.ts", "auth.ts", "notifications-cron.ts"],
   "exclude": ["node_modules", "dist"]
 }

@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --include=dev
 
-COPY index.ts auth.ts ./
+COPY index.ts auth.ts notifications-cron.ts ./
 
 # Render injeta PORT; o servidor usa process.env.PORT || 3001
 CMD ["node", "--import", "tsx", "index.ts"]
